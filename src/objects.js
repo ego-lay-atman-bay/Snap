@@ -96,7 +96,7 @@ CustomBlockDefinition, exportEmbroidery, CustomHatBlockMorph, HandMorph*/
 
 /*jshint esversion: 11*/
 
-modules.objects = '2026-May-22';
+modules.objects = '2026-November-29';
 
 var SpriteMorph;
 var StageMorph;
@@ -1321,7 +1321,10 @@ SpriteMorph.prototype.primitiveBlocks = function () {
         fork: {
             type: 'command',
             category: 'control',
-            spec: 'launch %cmdRing %inputs'
+            spec: 'launch %cmdRing %inputs',
+            src: `(
+                (prim t fork script inputs)
+                (run (process (get script) : (get inputs))))`
         },
         evaluate: {
             type: 'reporter',
@@ -1503,6 +1506,37 @@ SpriteMorph.prototype.primitiveBlocks = function () {
                         (cdr (get functions))))))`
         },
 
+        // Processes
+        reportNewProcess: {
+            type: 'reporter',
+            reports: 'process',
+            category: 'control',
+            spec: 'new process %cmdRing %inputs',
+            code: 'process'
+        },
+        reportProcessAttribute: {
+            type: 'reporter',
+            reports: 'any',
+            category: 'control',
+            spec: '%procAttribs of process %p',
+            defaults: [['script']],
+            code: 'getProcess'
+        },
+        reportProcessState: {
+            type: 'predicate',
+            category: 'control',
+            spec: 'is process %p %procStates ?',
+            defaults: [null, ['running']],
+            code: 'isProcess'
+        },
+        doChangeProcess: {
+            type: 'command',
+            category: 'control',
+            spec: '%procActions process %p',
+            defaults: [['pause']],
+            code: 'changeProcess'
+        },
+
         // Sensing
         reportTouchingObject: {
             only: SpriteMorph,
@@ -1529,7 +1563,6 @@ SpriteMorph.prototype.primitiveBlocks = function () {
         },
         reportAspect: {
             type: 'reporter',
-            reports: 'number',
             category: 'sensing',
             spec: '%asp at %loc',
             defaults: [['hue'], ['mouse-pointer']],
@@ -1985,6 +2018,7 @@ SpriteMorph.prototype.primitiveBlocks = function () {
         },
         reportJSFunction: {
             type: 'reporter',
+            reports: 'reporter',
             category: 'operators',
             spec: 'JavaScript function ( %mult%s ) { %code }',
             code: 'js'
@@ -2008,6 +2042,7 @@ SpriteMorph.prototype.primitiveBlocks = function () {
         reportCompiled: { // experimental
             dev: true,
             type: 'reporter',
+            reports: 'reporter',
             category: 'operators',
             spec: 'compile %repRing for %n args',
             defaults: [null, 0]
@@ -3031,6 +3066,14 @@ SpriteMorph.prototype.newPrimitivesSince = function (version) {
             'doDrawOn'
         );
     }
+    if (version < 12.1) {
+        selectors.push(
+            'reportNewProcess',
+            'reportProcessAttribute',
+            'reportProcessState',
+            'doChangeProcess'
+        );
+    }
 
     return selectors;
 };
@@ -3230,6 +3273,7 @@ SpriteMorph.prototype.init = function (globals) {
     this.isTemporary = false; // indicate a temporary Scratch-style clone
     this.isCorpse = false; // indicate whether a sprite/clone has been deleted
     this.cloneOriginName = '';
+    this.isHiddenInCorral = false;
 
     // volume and stereo-pan support
     this.volume = 100;
@@ -3313,7 +3357,7 @@ SpriteMorph.prototype.init = function (globals) {
 SpriteMorph.prototype.fullCopy = function (forClone) {
     var c = SpriteMorph.uber.fullCopy.call(this),
         arr = [],
-        cb, effect;
+        shadowed, cb, effect;
 
     // make sure the clone has its own canvas to recycle
     // needs to be copied instead of redrawn, because at
@@ -3337,6 +3381,7 @@ SpriteMorph.prototype.fullCopy = function (forClone) {
     this.inheritedAttributes.forEach(att => arr.push(att));
     c.inheritedAttributes = arr;
     if (forClone) {
+        shadowed = ['costumes', 'sounds'];
         c.exemplar = this;
         c.customBlocks = [];
         c.variables = new VariableFrame(null, c);
@@ -3346,7 +3391,18 @@ SpriteMorph.prototype.fullCopy = function (forClone) {
         );
         this.addSpecimen(c);
         this.cachedPropagation = false;
-        ['scripts', 'costumes', 'sounds'].forEach(att => {
+
+        // scan my toplevel scripts for custom blocks with block-instance vars
+        // if there aren't any my scripts can safely be inherited
+        if (
+            this.scripts.children.some(any => any.allChildren().some(each =>
+                each.isCustomBlock && each.variables.names().length))
+        ) {
+            c.scripts = this.scripts.fullCopy();
+        } else {
+            shadowed.push('scripts');
+        }
+        shadowed.forEach(att => {
             if (!contains(c.inheritedAttributes, att)) {
                 c.inheritedAttributes.push(att);
             }
@@ -4031,6 +4087,11 @@ SpriteMorph.prototype.blockTemplates = function (
         blocks.push('-');
         blocks.push(block('receiveSlotEvent'));
         blocks.push(block('doSetSlot'));
+        blocks.push('-');
+        blocks.push(block('reportNewProcess'));
+        blocks.push(block('reportProcessAttribute'));
+        blocks.push(block('reportProcessState'));
+        blocks.push(block('doChangeProcess'));
 
         // for debugging: ///////////////
         if (devMode) {
@@ -5903,7 +5964,7 @@ SpriteMorph.prototype.userMenu = function () {
                 'make permanent and\nshow in the sprite corral'
             );
         }
-    } else {
+    } else if (!this.isHiddenInCorral) {
         menu.addItem("edit", 'edit');
     }
     menu.addLine();
@@ -6118,18 +6179,22 @@ SpriteMorph.prototype.newClone = function (immediately) {
 };
 
 SpriteMorph.prototype.newTurtleSprite = function () {
-    var ide = this.parentThatIsA(IDE_Morph),
+    var stage = this.parentThatIsA(StageMorph),
+        ide,
         sprite;
     if (this.isCorpse) {
         throw new Error('cannot operate on a deleted sprite');
     }
-    if (ide.stage && ide.stage.cloneCount <= 5000) {
-        sprite = new SpriteMorph(ide.globalVariables);
+    if (stage && stage.cloneCount <= 5000) {
+        sprite = new SpriteMorph(this.globalVariables());
         sprite.isTemporary = true;
-        sprite.cloneOriginName = ide.newSpriteName(sprite.name);
+        ide = stage.parentThatIsA(IDE_Morph);
+        if (ide) {
+            sprite.cloneOriginName = ide.newSpriteName(sprite.name);
+        }
         sprite.setCenter(this.center());
-        ide.stage.add(sprite);
-        ide.stage.cloneCount += 1;
+        stage.add(sprite);
+        stage.cloneCount += 1;
         sprite.fixLayout();
         sprite.rerender();
     } else {
@@ -6834,6 +6899,7 @@ SpriteMorph.prototype.stampOnPenTrails = function () {
     ctx.scale(1 / stage.scale, 1 / stage.scale);
     ctx.globalAlpha = this.alpha;
     ctx.globalCompositeOperation = this.blendingMode();
+    // ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
         img,
         this.left() - stage.left(),
@@ -7102,6 +7168,7 @@ SpriteMorph.prototype.blitOn = function (target, mask = 'source-atop') {
     ctx.scale(relScale, relScale);
     ctx.globalAlpha = this.alpha;
     ctx.globalCompositeOperation = mask;
+    // ctx.imageSmoothingEnabled = false;
     ctx.drawImage(sourceCostume.contents, pos.x, pos.y);
 
     // make the target wear the new costume
@@ -8669,6 +8736,9 @@ SpriteMorph.prototype.allHatBlocksForKey = function (key) {
 };
 
 SpriteMorph.prototype.allHatBlocksForInteraction = function (interaction) {
+    if (interaction === 'init') {
+        return this.allHatBlocksFor('__init__');
+    }
     return this.scripts.children.filter(morph => {
         if (morph.selector) {
             if (morph.selector === 'receiveInteraction') {
@@ -8775,7 +8845,7 @@ SpriteMorph.prototype.receiveUserInteraction = function (
 };
 
 SpriteMorph.prototype.mouseDoubleClick = function () {
-    if (this.isTemporary) {return; }
+    if (this.isTemporary || this.isHiddenInCorral) {return; }
     this.edit();
 };
 
@@ -10616,6 +10686,7 @@ StageMorph.prototype.init = function (globals) {
     this.isFastTracked = false;
     this.enableCustomHatBlocks = true;
     this.cloneCount = 0;
+    this.isHiddenInCorral = false;
 
     this.timerStart = Date.now();
     this.tempo = 60; // bpm
@@ -11536,6 +11607,8 @@ StageMorph.prototype.fireGreenFlagEvent = function () {
         ide = this.parentThatIsA(IDE_Morph);
 
     this.removeAllClones();
+    this.threads.stopAll();
+    this.runInitScripts();
     this.children.concat(this).forEach(morph => {
         if (isSnapObject(morph)) {
             morph.allHatBlocksFor('__shout__go__').forEach(block => {
@@ -11576,6 +11649,18 @@ StageMorph.prototype.runStopScripts = function () {
     this.children.forEach(morph => {
         if (morph instanceof SpriteMorph) {
             morph.receiveUserInteraction('stopped', true, true);
+        }
+    });
+};
+
+StageMorph.prototype.runInitScripts = function () {
+    // Allow each sprite to run one first step before sending the
+    // green flag event.
+    // usage example: reset the sprite to its original state
+    this.receiveUserInteraction('init', true, true);
+    this.children.forEach(morph => {
+        if (morph instanceof SpriteMorph) {
+            morph.receiveUserInteraction('init', true, true);
         }
     });
 };
@@ -11858,6 +11943,11 @@ StageMorph.prototype.blockTemplates = function (
         blocks.push('-');
         blocks.push(block('receiveSlotEvent'));
         blocks.push(block('doSetSlot'));
+        blocks.push('-');
+        blocks.push(block('reportNewProcess'));
+        blocks.push(block('reportProcessAttribute'));
+        blocks.push(block('reportProcessState'));
+        blocks.push(block('doChangeProcess'));
 
         // for debugging: ///////////////
         if (this.world()?.isDevMode) {
@@ -12143,7 +12233,9 @@ StageMorph.prototype.userMenu = function () {
         // menu.addItem('help', 'nop');
         return menu;
     }
-    menu.addItem("edit", 'edit');
+    if (!this.isHiddenInCorral) {
+        menu.addItem("edit", 'edit');
+    }
     menu.addItem("show all", 'showAll');
     menu.addItem(
         "pic...",
@@ -13274,6 +13366,56 @@ StageMorph.prototype.globalBlocksSending = function (message, receiverName) {
     return all;
 };
 
+// StageMorph enumerating all asynchronously loaded assets
+
+StageMorph.prototype.allAssets = function () {
+    var objects,
+        assets = [],
+        charted = [];
+
+    function collect(item) {
+        if (!isNil(item) && !assets.includes(item)) {
+            assets.push(item);
+        }
+    }
+
+    function scanVariables(varFrame) {
+        varFrame.names().forEach(vname => {
+            var value = varFrame.getVar(vname);
+            if (value instanceof Costume || value instanceof Sound) {
+                collect(value);
+            } else if (value instanceof List) {
+                scanList(value);
+            }
+        });
+    }
+
+    function scanList(list) {
+        if (!charted.includes(list)) {
+            charted.push(list);
+            list.map(each => {
+                if (each instanceof Costume || each instanceof Sound) {
+                    collect(each);
+                } else if (each instanceof List) {
+                    scanList(each);
+                }
+            });
+        }
+    }
+
+    objects = this.children.filter(morph => morph instanceof SpriteMorph);
+    objects.push(this);
+    objects.forEach(sprite => {
+        if (sprite.costume) {
+            collect(sprite.costume);
+        }
+        sprite.costumes.map(cst => collect(cst));
+    });
+    scanVariables(this.globalVariables());
+    objects.forEach(sprite => scanVariables(sprite.variables));
+    return assets;
+};
+
 // StageMorph serialization & exporting utilities
 
 StageMorph.prototype.toXMLString = function () {
@@ -13508,6 +13650,8 @@ SpriteBubbleMorph.prototype.dataAsMorph = function (data) {
             );
             return menu;
         };
+    } else if (data instanceof Process) {
+        contents = data.widget();
     } else if (typeof data === 'boolean') {
         img = sprite.booleanMorph(data).fullImage();
         contents = new Morph();
@@ -13952,6 +14096,7 @@ Costume.prototype.shrinkWrap = function () {
         pic = newCanvas(ext, true),
         ctx = pic.getContext('2d');
 
+    // ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
         this.contents,
         bb.origin.x,
@@ -14039,6 +14184,7 @@ Costume.prototype.copy = function () {
         cpy,
         ctx;
     ctx = canvas.getContext('2d');
+    // ctx.imageSmoothingEnabled = false;
     ctx.drawImage(this.contents, 0, 0);
     cpy = new Costume(canvas, this.name ? copy(this.name) : null);
     cpy.rotationCenter = this.rotationCenter.copy();
@@ -14265,8 +14411,8 @@ Costume.prototype.thumb = function (extentPoint) {
                 (extentPoint.x / w),
                 (extentPoint.y / h)
             ),
-            xOffset = (extentPoint.x - (w * scale)) / 2,
-            yOffset = (extentPoint.y - (h * scale)) / 2;
+            xOffset = (extentPoint.x - (w * scale)) / 4,
+            yOffset = (extentPoint.y - (h * scale)) / 4;
 
         ctx.save();
         ctx.scale(scale, scale);
@@ -15240,7 +15386,8 @@ CellMorph.prototype.createContents = function () {
             && (this.contentsMorph.list === this.contents),
         isSameTable = this.contentsMorph instanceof TableFrameMorph
             && (this.contentsMorph.tableMorph.table === this.contents ||
-                (this.contents?.isADT && this.contents.isADT()));
+                (this.contents.isADT?.() &&
+                this.contentsMorph.tableMorph.table.isADT?.()));
 
     if (this.isBig) {
         fontSize = fontSize * 1.5;
@@ -15319,6 +15466,8 @@ CellMorph.prototype.dataAsMorph = function (data) {
             contents.enableSelecting();
         }
         contents.setColor(WHITE);
+    } else if (data instanceof Process) {
+        contents = data.widget();
     } else if (typeof data === 'boolean') {
         img = SpriteMorph.prototype.booleanMorph.call(
             null,
@@ -15429,23 +15578,20 @@ CellMorph.prototype.dataAsMorph = function (data) {
         };
     } else if (data instanceof List) {
         if (data.isADT()) {
-            // attempt to render the '_morph' method for a custom view.
-            // since in this situation we don't have a full Snap! process
-            // this will fail in most cases (unless there is a JS extension)
-            // as a fallback render the ADT in table form
+            // attempt to synchronously render the '_morph' method
+            // for a custom view. As a fallback render a box symbol
             try {
-                contents = invoke(
-                    data.lookup('_morph'),
-                    new List([data]),
-                    data, // support "this(object)"
-                    500
-                );
-                if (!(contents instanceof Morph)) {
-                    return this.dataAsMorph(contents);
+                let proc = new Process(null, new StageMorph());
+                proc.pushContext();
+                proc.evaluate(proc.reportListItem('_morph', data));
+                contents = proc.rawCompute(500);
+                if (!contents.isMorph) {
+                    contents = this.dataAsMorph(contents);
                 }
             } catch {
-                setupList();
+                contents = new SymbolMorph('cube', 30);
             }
+            this.version = data.lastChanged;
         } else {
             setupList();
         }
@@ -15486,7 +15632,8 @@ CellMorph.prototype.update = function () {
     // special case for observing sprites
     if (!isSnapObject(this.contents) &&
         !(this.contents instanceof Costume) &&
-        !(this.contents instanceof Context)
+        !(this.contents instanceof Context) &&
+        !(this.contents instanceof Process)
     ) {
         return;
     }
@@ -15494,6 +15641,17 @@ CellMorph.prototype.update = function () {
         this.fixLayout();
         this.rerender();
         this.version = this.contents.version;
+    }
+};
+
+CellMorph.prototype.updateCustomSwatch = function () {
+    // special case for observing ADTs
+    if (!this.contents.isADT?.()) {
+        return;
+    }
+    if (this.version !== this.contents.lastChanged) {
+        this.fixLayout();
+        this.rerender();
     }
 };
 
@@ -15811,6 +15969,8 @@ WatcherMorph.prototype.update = function () {
         this.cellMorph.contentsMorph.update();
     } else if (isSnapObject(this.cellMorph.contents)) {
         this.cellMorph.update();
+    } else if (this.cellMorph.contents?.isADT?.()) {
+        this.cellMorph.updateCustomSwatch();
     }
 };
 

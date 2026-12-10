@@ -39,9 +39,11 @@
 
 /*global modules, Morph, Point, radians, ZERO, BLACK*/
 
+/*jshint esversion: 6*/
+
 // Global stuff ////////////////////////////////////////////////////////
 
-modules.symbols = '2026-February-13';
+modules.symbols = '2026-October-19';
 
 var SymbolMorph;
 
@@ -69,7 +71,12 @@ SymbolMorph.prototype.names = [
     'square',
     'pointRight',
     'stepForward',
+    'gear',
     'gears',
+    'gearsAnimated',
+    'gearsAnimatedBroken',
+    'gearsApartAnimated',
+    'gearsApart',
     'gearPartial',
     'gearBig',
     'file',
@@ -132,6 +139,8 @@ SymbolMorph.prototype.names = [
     'robot',
     'magnifyingGlass',
     'magnifierOutline',
+    'magnifierMinus',
+    'magnifierPlus',
     'selection',
     'polygon',
     'closedBrush',
@@ -154,7 +163,11 @@ SymbolMorph.prototype.names = [
     'cubeSolid',
     'blocks',
     'speaker',
-    'infinity'
+    'picture',
+    'shirt',
+    'microphone',
+    'infinity',
+    'blank'
 ];
 
 // SymbolMorph instance creation:
@@ -177,6 +190,8 @@ SymbolMorph.prototype.init = function (
     this.size = size || 50;
     this.shadowOffset = shadowOffset || ZERO;
     this.shadowColor = shadowColor || null;
+    this.animationState = 0;
+    this.animationStep = 0;
     SymbolMorph.uber.init.call(this);
     this.color = color || BLACK;
     this.backgroundColor = bg || null;
@@ -269,8 +284,23 @@ SymbolMorph.prototype.renderShape = function (ctx, aColor) {
     case 'stepForward':
         this.renderSymbolStepForward(ctx, aColor);
         break;
+    case 'gear':
+        this.renderSymbolGear(ctx, aColor);
+        break;
     case 'gears':
         this.renderSymbolGears(ctx, aColor);
+        break;
+    case 'gearsAnimated':
+        this.renderSymbolGearsAnimated(ctx, aColor);
+        break;
+    case 'gearsAnimatedBroken':
+        this.renderSymbolGearsAnimatedBroken(ctx, aColor);
+        break;
+    case 'gearsApartAnimated':
+        this.renderSymbolGearsApartAnimated(ctx, aColor);
+        break;
+    case 'gearsApart':
+        this.renderSymbolGearsApart(ctx, aColor);
         break;
     case 'gearBig':
         this.renderSymbolGearBig(ctx, aColor);
@@ -461,6 +491,12 @@ SymbolMorph.prototype.renderShape = function (ctx, aColor) {
     case 'magnifierOutline':
         this.renderSymbolMagnifierOutline(ctx, aColor);
         break;
+    case 'magnifierMinus':
+        this.renderSymbolMagnifierMinus(ctx, aColor);
+        break;
+    case 'magnifierPlus':
+        this.renderSymbolMagnifierPlus(ctx, aColor);
+        break;
     case 'selection':
         this.renderSymbolSelection(ctx, aColor);
         break;
@@ -528,8 +564,19 @@ SymbolMorph.prototype.renderShape = function (ctx, aColor) {
     case 'speaker':
         this.renderSymbolSpeaker(ctx, aColor);
         break;
+    case 'picture':
+        this.renderSymbolPicture(ctx, aColor);
+        break;
+    case 'shirt':
+        this.renderSymbolShirt(ctx, aColor);
+        break;
+    case 'microphone':
+        this.renderSymbolMicrophone(ctx, aColor);
+        break;
     case 'infinity':
         this.renderSymbolInfinity(ctx, aColor);
+        break;
+    case 'blank':
         break;
     default:
         throw new Error('unknown symbol name: "' + this.name + '"');
@@ -551,6 +598,8 @@ SymbolMorph.prototype.symbolWidth = function () {
         return size * 0.5;
     case 'location':
         return size * 0.6;
+    case 'microphone':
+        return size * 0.7;
     case 'flash':
     case 'file':
     case 'list':
@@ -562,6 +611,7 @@ SymbolMorph.prototype.symbolWidth = function () {
     case 'turtlePlus':
     case 'turtleOutline':
     case 'stage':
+    case 'picture':
         return size * 1.3;
     case 'cloud':
     case 'cloudGradient':
@@ -623,53 +673,189 @@ SymbolMorph.prototype.renderSymbolStepForward = function (ctx, color) {
     );
 };
 
-SymbolMorph.prototype.renderSymbolGears = function (ctx, color) {
+SymbolMorph.prototype.renderSymbolGear = function (ctx, color) {
+    // draw gears
+    this.drawSingleGear(ctx, color, 30, 6);
+};
+
+SymbolMorph.prototype.drawSingleGear = function (ctx, color, angle, spikes) {
     // draw gears
     var w = this.symbolWidth(),
-        r = w / 2,
-        spikes = 8,
-        off = 8,
-        shift = 10,
-        angle, turn, i;
+        r = w / 2;
 
     ctx.fillStyle = color.toString();
     ctx.beginPath();
+    this.drawGear(ctx, r, r, r, angle, spikes);
+
+    // fill
+    ctx.clip('evenodd');
+    ctx.fillRect(0, 0, w, w);
+};
+
+SymbolMorph.prototype.renderSymbolGears = function (ctx, color) {
+    // draw interlocking gears
+    this.drawGears(ctx, color, 10);
+};
+
+SymbolMorph.prototype.drawGears = function (ctx, color, angle, noHole) {
+    // draw interlocking gears
+    var w = this.symbolWidth(),
+        r = w / 2;
+
+    ctx.fillStyle = color.toString();
+    ctx.beginPath();
+    this.drawGear(ctx, r * 1.5, r * 1.5, r, -angle, 6, noHole);
+    this.drawGear(ctx, r * 0.2, r * 0.2, r, angle, 6, noHole);
+
+    // fill
+    ctx.clip('evenodd');
+    ctx.fillRect(0, 0, w, w);
+};
+
+SymbolMorph.prototype.renderSymbolGearsAnimated = function (ctx, color) {
+    // draw animated interlocking gears
+    if (this.animationStep === 0) {
+        this.animationStep = 3;
+        
+        this.step = function () {
+            this.animationState =
+                (this.animationState + this.animationStep) % 60;
+            this.changed();
+        };
+    }
+    this.drawGears(ctx, color, this.animationState);
+};
+
+SymbolMorph.prototype.renderSymbolGearsAnimatedBroken = function (ctx, color) {
+    // draw animated broken gears
+    var w = this.symbolWidth(),
+        r = w / 2;
+
+    if (this.animationStep === 0) {
+        this.animationStep = 3;
+        
+        this.step = function () {
+            this.animationState =
+                (this.animationState + this.animationStep) % 60;
+            this.changed();
+        };
+    }
+
+    ctx.fillStyle = color.toString();
+    ctx.beginPath();
+    this.drawGear(ctx, r * 1.5, r * 1.5, r, 20, 6, false, true);
+    this.drawGear(ctx, r * 0.2, r * 0.2, r, this.animationState, 6);
+
+    // fill
+    ctx.clip('evenodd');
+    ctx.fillRect(0, 0, w, w);
+};
+
+SymbolMorph.prototype.renderSymbolGearsApartAnimated = function (ctx, color) {
+    // draw animated non-interlocking gears
+    if (this.animationStep === 0) {
+        this.animationStep = 3;
+        
+        this.step = function () {
+            this.animationState =
+                (this.animationState + this.animationStep) % 60;
+            this.changed();
+        };
+    }
+    this.drawGearsApart(ctx, color, this.animationState);
+};
+
+SymbolMorph.prototype.drawGearsApart = function (ctx, color, angle) {
+    // draw non-interlocking gears
+    var w = this.symbolWidth(),
+        r = w / 2;
+
+    ctx.fillStyle = color.toString();
+    ctx.beginPath();
+    this.drawGear(ctx, r * 1.5, r * 1.5, r, 10, 6);
+    this.drawGear(ctx, 0, 0, r, angle, 6);
+
+    // fill
+    ctx.clip('evenodd');
+    ctx.fillRect(0, 0, w, w);
+};
+
+SymbolMorph.prototype.renderSymbolGearsApart = function (ctx, color) {
+    // draw non-interlocking gears
+    var w = this.symbolWidth(),
+        r = w / 2;
+
+    ctx.fillStyle = color.toString();
+    ctx.beginPath();
+    this.drawGear(ctx, r * 1.7, r * 1.7, r, 20, 6);
+    this.drawGear(ctx, r * 0.2, r * 0.2, r, 0, 6);
+
+    // fill
+    ctx.clip('evenodd');
+    ctx.fillRect(0, 0, w, w);
+};
+
+SymbolMorph.prototype.drawGear = function (
+    ctx,
+    x,
+    y,
+    r,
+    orientation,
+    spikes = 8,
+    noHole = false,
+    broken = false
+) {
+    // helper - draw a single 8-spike gear
+    var w = this.symbolWidth(),
+        // r = w / 2,
+        off = 8,
+        shift = 10,
+        angle, turn, i;
 
     // draw the spiked outline
     ctx.moveTo(w, r);
     angle = 360 / spikes;
     turn = angle * 0.5;
     for (i = 0; i < spikes; i += 1) {
-        ctx.arc(
-            r,
-            r,
-            r,
-            radians(i * angle + turn),
-            radians(i * angle + off + turn)
-        );
-        ctx.arc(
-            r,
-            r,
-            r * 0.7,
-            radians(i * angle - shift + angle * 0.5 + turn),
-            radians(i * angle + shift + angle * 0.5 + turn)
-        );
-        ctx.arc(
-            r,
-            r,
-            r,
-            radians((i + 1) * angle - off + turn),
-            radians((i + 1) * angle + turn)
-        );
+        if (broken && (i === 2 || i == 3)) {
+            ctx.arc(
+                x,
+                y,
+                r * 0.5,
+                radians(orientation + (i * angle - shift + angle * 0.5 + turn)),
+                radians(orientation + (i * angle + shift + angle * 0.5 + turn))
+            );
+        } else {
+            ctx.arc(
+                x,
+                y,
+                r,
+                radians(orientation + (i * angle + turn)),
+                radians(orientation + (i * angle + off + turn))
+            );
+            ctx.arc(
+                x,
+                y,
+                r * 0.7,
+                radians(orientation + (i * angle - shift + angle * 0.5 + turn)),
+                radians(orientation + (i * angle + shift + angle * 0.5 + turn))
+            );
+            ctx.arc(
+                x,
+                y,
+                r,
+                radians(orientation + ((i + 1) * angle - off + turn)),
+                radians(orientation + ((i + 1) * angle + turn))
+            );
+        }
     }
-    ctx.lineTo(w, r);
+    // ctx.lineTo(w, r);
+    ctx.moveTo(w, r);
 
     // draw the hole in the middle
-    ctx.arc(r, r, r * 0.3, radians(0), radians(360));
-
-    // fill
-    ctx.clip('evenodd');
-    ctx.fillRect(0, 0, w, w);
+    if (!noHole) {
+        ctx.arc(x, y, r * (broken ? 0.3 : 0.4), radians(0), radians(360));
+    }
 };
 
 SymbolMorph.prototype.renderSymbolGearBig = function (ctx, color) {
@@ -724,46 +910,11 @@ SymbolMorph.prototype.renderSymbolGearBig = function (ctx, color) {
 SymbolMorph.prototype.renderSymbolGearPartial = function (ctx, color) {
     // draw gears
     var w = this.symbolWidth(),
-        r = w * 0.75,
-        spikes = 8,
-        off = 8,
-        shift = 10,
-        angle, turn, i;
+        r = w * 0.75;
 
     ctx.fillStyle = color.toString();
     ctx.beginPath();
-
-    // draw the spiked outline
-    ctx.moveTo(w, r);
-    angle = 360 / spikes;
-    turn = angle * 0.5;
-    for (i = 0; i < spikes; i += 1) {
-        ctx.arc(
-            r,
-            r,
-            r,
-            radians(i * angle + turn),
-            radians(i * angle + off + turn)
-        );
-        ctx.arc(
-            r,
-            r,
-            r * 0.7,
-            radians(i * angle - shift + angle * 0.5 + turn),
-            radians(i * angle + shift + angle * 0.5 + turn)
-        );
-        ctx.arc(
-            r,
-            r,
-            r,
-            radians((i + 1) * angle - off + turn),
-            radians((i + 1) * angle + turn)
-        );
-    }
-    ctx.lineTo(w, r);
-
-    // draw the hole in the middle
-    ctx.arc(r, r, r * 0.3, radians(0), radians(360));
+    this.drawGear(ctx, r, r, r, 0);
 
     // fill
     ctx.clip('evenodd');
@@ -2018,6 +2169,67 @@ SymbolMorph.prototype.renderSymbolMagnifierOutline = function (ctx, color) {
     ctx.stroke();
 };
 
+SymbolMorph.prototype.renderSymbolMagnifierMinus = function (ctx, color) {
+    // draw a magnifying glass with a "minus" sign inside
+    var w = this.symbolWidth(),
+        h = this.size,
+        l = Math.max(w / 10, 1),
+        sp = l,
+        r = w * 0.4 - l / 2,
+        x = w * 2 / 3 - Math.sqrt(r),
+        y = h / 3 + Math.sqrt(r);
+
+    ctx.strokeStyle = color.toString();
+    ctx.lineWidth = l * 0.5;
+
+    ctx.beginPath();
+    ctx.arc(x, y, r, radians(0), radians(360), false);
+    ctx.stroke();
+
+    ctx.moveTo(x - (r - sp), y);
+    ctx.lineTo(x + (r - sp), y);
+    ctx.stroke();
+
+    ctx.lineWidth = l;
+    ctx.beginPath();
+    ctx.moveTo(w - (l / 2), h - (l / 2));
+    ctx.lineTo(x + Math.sqrt(r) + l * 0.9, y + Math.sqrt(r) + l * 1.65);
+    ctx.closePath();
+    ctx.stroke();
+};
+
+SymbolMorph.prototype.renderSymbolMagnifierPlus = function (ctx, color) {
+    // draw a magnifying glass with a "plus" sign inside
+    var w = this.symbolWidth(),
+        h = this.size,
+        l = Math.max(w / 10, 1),
+        sp = l,
+        r = w * 0.4 - l / 2,
+        x = w * 2 / 3 - Math.sqrt(r),
+        y = h / 3 + Math.sqrt(r);
+
+    ctx.strokeStyle = color.toString();
+    ctx.lineWidth = l * 0.5;
+
+    ctx.beginPath();
+    ctx.arc(x, y, r, radians(0), radians(360), false);
+    ctx.stroke();
+
+    ctx.moveTo(x - (r - sp), y);
+    ctx.lineTo(x + (r - sp), y);
+    ctx.stroke();
+
+    ctx.moveTo(x, y - (r - sp));
+    ctx.lineTo(x, y + (r - sp));
+    ctx.stroke();
+
+    ctx.lineWidth = l;
+    ctx.beginPath();
+    ctx.moveTo(w - (l / 2), h - (l / 2));
+    ctx.lineTo(x + Math.sqrt(r) + l * 0.9, y + Math.sqrt(r) + l * 1.65);
+    ctx.closePath();
+    ctx.stroke();
+};
 
 SymbolMorph.prototype.renderSymbolSelection = function (ctx, color) {
     // draw a filled arrow and a dashed rectangle
@@ -2638,6 +2850,121 @@ SymbolMorph.prototype.renderPlus = function (
     ctx.moveTo(lt, y_middle);
     ctx.lineTo(rt, y_middle);
     ctx.stroke();
+};
+
+SymbolMorph.prototype.renderSymbolPicture = function (ctx, color) {
+    // draw a photo symbol with hills and the sun
+    var w = this.symbolWidth(),
+        h = this.size,
+        l = Math.max(w / 20, 0.5);
+
+    // frame
+    ctx.strokeStyle = color.toString();
+    ctx.fillStyle = color.toString();
+    ctx.lineWidth = l * 2;
+    ctx.strokeRect(0, 0, w, h);
+
+    // hills
+    ctx.lineWidth = l;
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.85);
+    ctx.lineTo(w * 0.2, h * 0.6);
+    ctx.lineTo(w * 0.4, h * 0.8);
+    ctx.lineTo(w * 0.75, h * 0.35);
+    ctx.lineTo(w, h * 0.65);
+    ctx.lineTo(w, h);
+    ctx.lineTo(0, h);
+    ctx.closePath();
+    ctx.fill();
+
+    // sun
+    ctx.beginPath();
+    ctx.arc(w * 0.4, h * 0.4, l * 2, radians(0), radians(360), false);
+    ctx.fill();
+};
+
+SymbolMorph.prototype.renderSymbolShirt = function (ctx, color) {
+    // draw a t-shirt symbol
+    var w = this.symbolWidth(),
+        h = this.size,
+        l = Math.max(w / 30, 0.2);
+
+    ctx.strokeStyle = color.toString();
+    ctx.fillStyle = color.toString();
+    ctx.lineWidth = l;
+
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.2);
+    ctx.lineTo(w * 0.15, h * 0.05);
+    ctx.lineTo(w * 0.3, 0);
+
+    ctx.lineTo(w * 0.4, h * 0.15);
+    ctx.lineTo(w * 0.5, h * 0.175);
+    ctx.lineTo(w * 0.6, h * 0.15);
+
+    ctx.lineTo(w * 0.7, 0);
+    ctx.lineTo(w * 0.85, h * 0.05);
+    ctx.lineTo(w, h * 0.2);
+    
+    ctx.lineTo(w * 0.95, h * 0.5);
+    ctx.lineTo(w * 0.8, h * 0.45);
+    ctx.lineTo(w * 0.8, h);
+
+    ctx.lineTo(w * 0.2, h);
+    ctx.lineTo(w * 0.2, h * 0.45);
+    ctx.lineTo(w * 0.05, h * 0.5);
+
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(w * 0.3, 0);
+
+    ctx.lineTo(w * 0.4, h * 0.05);
+    ctx.lineTo(w * 0.5, h * 0.065);
+    ctx.lineTo(w * 0.6, h * 0.05);
+
+    ctx.lineTo(w * 0.7, 0);
+
+    ctx.stroke();
+};
+
+SymbolMorph.prototype.renderSymbolMicrophone = function (ctx, color) {
+    // draw a microphone symbol
+    var w = this.symbolWidth(),
+        h = this.size,
+        l = Math.max(w / 8, 1),
+        r = w / 2,
+        r2 = r - l * 1;
+
+    ctx.strokeStyle = color.toString();
+    ctx.fillStyle = color.toString();
+    ctx.lineWidth = l;
+    ctx.lineCap = 'round';
+
+    // cradle
+    ctx.beginPath();
+    ctx.arc(r, h - w * 0.75, r - l / 2, radians(0), radians(180), false);
+    ctx.stroke();
+
+    // stand
+    ctx.beginPath();
+    ctx.moveTo(r, h - w * 0.25);
+    ctx.lineTo(r, h);
+    ctx.moveTo(w * 0.2, h - l / 2);
+    ctx.lineTo(w * 0.8, h - l / 2);
+    ctx.stroke();
+
+    // body
+    ctx.beginPath();
+
+    // bottom
+    ctx.arc(r, h - w * 0.75, r2 - l / 2, radians(0), radians(180), false);
+
+    // top
+    ctx.arc(r, r2 - l / 2, r2 - l / 2, radians(180), radians(0), false);
+    ctx.closePath();
+    ctx.fill();
 };
 
 /*

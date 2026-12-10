@@ -62,11 +62,12 @@ isNil, WatcherMorph, List, ListWatcherMorph, alert, console, TableMorph, BLACK,
 TableFrameMorph, ColorSlotMorph, isSnapObject, newCanvas, Symbol, SVG_Costume,
 SnapExtensions, AlignmentMorph, TextMorph, Cloud, HatBlockMorph, InputSlotMorph,
 StagePickerMorph, CustomBlockDefinition, CommentMorph, BooleanSlotMorph, Color,
-CustomHatBlockMorph*/
+CustomHatBlockMorph, SymbolMorph, MenuMorph, MorphicPreferences,
+SpeechBubbleMorph*/
 
 /*jshint esversion: 11, bitwise: false, evil: true*/
 
-modules.threads = '2026-May-14';
+modules.threads = '2026-December-03';
 
 var ThreadManager;
 var Process;
@@ -424,6 +425,7 @@ ThreadManager.prototype.step = function (skipAnimations) {
 ThreadManager.prototype.removeTerminatedProcesses = function () {
     // and un-highlight their scripts
     var remaining = [],
+        now = Date.now(),
         count;
     this.processes.forEach(proc => {
         var result,
@@ -462,7 +464,8 @@ ThreadManager.prototype.removeTerminatedProcesses = function () {
                     proc.homeContext.receiver.stopTalking();
                 }
             }
-            if (proc.topBlock instanceof ReporterBlockMorph ||
+            if ((proc.topBlock instanceof ReporterBlockMorph &&
+                        proc.isClicked) ||
                     proc.isShowingResult || proc.exportResult) {
                 result = proc.homeContext.inputs[0];
                 if (proc.onComplete instanceof Function) {
@@ -499,6 +502,7 @@ ThreadManager.prototype.removeTerminatedProcesses = function () {
             } else if (proc.onComplete instanceof Function) {
                 proc.onComplete(proc.homeContext.inputs[0]);
             }
+            proc.version = now;
         } else {
             remaining.push(proc);
         }
@@ -657,7 +661,8 @@ function Process(topBlock, receiver, onComplete, yieldFirst) {
     this.errorFlag = false;
     this.context = null;
     this.homeContext = new Context(null, null, null, receiver);
-    this.lastYield =  Date.now();
+    this.lastYield = Date.now();
+    this.version = this.lastYield;
     this.isFirstStep = true;
     this.isAtomic = false;
     this.prompter = null;
@@ -769,10 +774,12 @@ Process.prototype.stop = function () {
     this.readyToYield = true;
     this.readyToTerminate = true;
     this.errorFlag = false;
+    this.isPaused = false;
     if (this.context) {
         this.context.stopMusic();
     }
     this.canBroadcast = false;
+    this.version = Date.now();
 };
 
 Process.prototype.pause = function () {
@@ -784,6 +791,16 @@ Process.prototype.pause = function () {
     if (this.context && this.context.startTime) {
         this.pauseOffset = Date.now() - this.context.startTime;
     }
+    this.version = Date.now();
+};
+
+Process.prototype.step = function () {
+    // only for UI
+    if (this.isPaused) {
+        this.resume();
+        this.runStep();
+        this.pause();
+    }
 };
 
 Process.prototype.resume = function () {
@@ -792,12 +809,155 @@ Process.prototype.resume = function () {
     }
     this.isPaused = false;
     this.pauseOffset = null;
+    this.version = Date.now();
 };
 
 Process.prototype.pauseStep = function () {
     this.lastYield = Date.now();
     if (this.context && this.context.startTime) {
         this.context.startTime = this.lastYield - this.pauseOffset;
+    }
+};
+
+Process.prototype.rawCompute = function (timeout) {
+    // private - synchronously execute without yielding
+    // and return the final result. use with extreme caution
+    var deadline = (timeout ? Date.now() + timeout : null);
+    while (this.context) {
+        this.runStep();
+        if (this.context && deadline && (Date.now() > deadline)) {
+            throw new Error("a synchronous Snap! script has timed out");
+        }
+    }
+    return this.homeContext.inputs[0];
+};
+
+// Process GUI
+
+Process.prototype.widget = function () {
+    // answer a morph representing my current state with a context menu
+    // that lets the user interact
+    var morph = new Morph(),
+        data = this;
+    morph.color = new Color(255, 255, 255, 0);
+    morph.setExtent(new Point(30, 30));
+    morph.version = null;
+    morph.readout = null;
+    morph.step = function () {
+        if (this.version !== data.version) {
+            if (this.readout instanceof Morph) {
+                this.removeChild(this.readout);
+            }
+            if (data.isPaused) {
+                this.readout = new SymbolMorph('gearsApartAnimated', 30);
+            } else if (data.isRunning()) {
+                this.readout = new SymbolMorph('gearsAnimated', 30);
+            } else if (data.errorFlag) {
+                this.readout = new SymbolMorph(
+                    'gearsAnimatedBroken',
+                    30,
+                    new Color(173, 15, 0)
+                );
+            } else {
+                this.readout = new SymbolMorph('gearsApart', 30);
+            }
+            this.readout.setCenter(this.center());
+            this.add(this.readout);
+            this.version = data.version;
+            this.changed();
+        }
+    };
+    morph.userMenu = function () {
+        if (this.parentThatIsA(IDE_Morph)?.isAppMode) {return; }
+        return data.menu();
+    };
+    morph.step();
+    return morph;
+};
+
+Process.prototype.menu = function () {
+    var menu = new MenuMorph(this),
+        size = MorphicPreferences.menuFontSize;
+
+    if (this.isPaused) {
+        menu.addPair(
+            [new SymbolMorph('stepForward', size), localize('step')],
+            'step'
+        );
+        menu.addPair(
+            [new SymbolMorph('pointRight', size), localize('resume')],
+            'resume'
+        );
+    } else if (this.isRunning()) {
+        menu.addPair(
+            [new SymbolMorph('pause', size), localize('pause')],
+            'pause'
+        );
+    } else if (!this.errorFlag) {
+        return;
+    }
+    menu.addPair(
+        [new SymbolMorph('square', size), localize('stop')],
+        'stop'
+    );
+    return menu;
+};
+
+// Process primitives
+
+Process.prototype.reportNewProcess = function (script, inputs) {
+    this.assertType(script, ['command', 'reporter', 'predicate', 'hat']);
+    this.assertType(inputs, 'list');
+    return this.fork(script, inputs);
+};
+
+Process.prototype.reportProcessAttribute = function (choice, process) {
+    var value;
+    this.assertType(process, 'process');
+    switch (this.inputOption(choice)) {
+    case 'script':
+        return process.topBlock.reify();
+    case 'block':
+        return process.context;
+    case 'result':
+        value = process.homeContext.inputs[0];
+        return isNil(value) ? '' : value;
+    case 'object':
+        value = process.receiver;
+        return isNil(value) ? '' : value;
+    default:
+        return '';
+    }
+};
+
+Process.prototype.reportProcessState = function (process, choice) {
+    var state;
+    this.assertType(process, 'process');
+    if (process.isPaused) {
+        state = 'paused';
+    } else if (process.isRunning()) {
+        state = 'running';
+    } else if (process.errorFlag) {
+        state = 'error';
+    } else {
+        state = 'terminated';
+    }
+    return snapEquals(state, this.inputOption(choice));
+};
+
+Process.prototype.doChangeProcess = function (choice, process) {
+    this.assertType(process, 'process');
+    switch (this.inputOption(choice)) {
+    case 'pause':
+        return process.pause();
+    case 'resume':
+        return process.resume();
+    case 'step':
+        return process.step();
+    case 'stop':
+        return process.stop();
+    default:
+        return '';
     }
 };
 
@@ -1146,6 +1306,12 @@ Process.prototype.evaluateInput = function (input) {
         } else {
             ans = this.context.variables.getVar(input.bindingID);
         }
+        if (ans === Symbol.for('empty')) {
+            ans = input.evaluate();
+            if (ans && this.isAutoLambda(input)) {
+                ans = this.reify(ans, new List());
+            }
+        }
     } else {
         ans = input.evaluate();
         if (ans && this.isAutoLambda(input)) {
@@ -1299,6 +1465,12 @@ Process.prototype.evaluateNextInputSet = function (element) {
                         }
                     } else {
                         ans = this.context.variables.getVar(exp.bindingID);
+                    }
+                    if (ans === Symbol.for('empty')) {
+                        ans = exp.evaluate();
+                        if (ans && this.isAutoLambda(exp)) {
+                            ans = this.reify(ans, new List());
+                        }
                     }
                 } else {
                     ans = exp.evaluate();
@@ -1661,6 +1833,7 @@ Process.prototype.fork = function (context, args) {
     proc.initializeFor(context, args);
     // proc.pushContext('doYield');
     stage.threads.processes.push(proc);
+    return proc;
 };
 
 Process.prototype.initializeFor = function (context, args) {
@@ -1750,6 +1923,8 @@ Process.prototype.reportEnvironment = function (choice, trgt = this.context) {
         return this.reportInputs(trgt);
     case 'object':
         return this.reportData(trgt);
+    case 'process':
+        return this;
     default:
         return this.reportSelf(trgt);
     }
@@ -4114,21 +4289,21 @@ Process.prototype.doGlide = function (secs, endX, endY) {
 // Process SAY and THINK primitives
 
 Process.prototype.bubble = function (data) {
-    if (data instanceof List && data.isADT()) {
+    if (data.isADT?.()) {
         return this.dynamicViewFor(data);
     }
     this.blockReceiver().bubble(data);
 };
 
 Process.prototype.doThink = function (data) {
-    if (data instanceof List && data.isADT()) {
+    if (data.isADT?.()) {
         return this.dynamicViewFor(data);
     }
     this.blockReceiver().doThink(data);
 };
 
 Process.prototype.doSayFor = function (data, secs) {
-    if (data instanceof List && data.isADT()) {
+    if (data.isADT?.()) {
         return this.dynamicViewFor(data);
     }
     if (!this.context.startTime) {
@@ -4144,7 +4319,7 @@ Process.prototype.doSayFor = function (data, secs) {
 };
 
 Process.prototype.doThinkFor = function (data, secs) {
-    if (data instanceof List && data.isADT()) {
+    if (data.isADT?.()) {
         return this.dynamicViewFor(data);
     }
     if (!this.context.startTime) {
@@ -4970,6 +5145,9 @@ Process.prototype.reportTypeOf = function (thing) {
         return 'text';
     }
     if (thing instanceof SpriteMorph) {
+        if (thing.isCorpse) {
+            return 'corpse';
+        }
         return 'sprite';
     }
     if (thing instanceof StageMorph) {
@@ -4983,6 +5161,9 @@ Process.prototype.reportTypeOf = function (thing) {
     }
     if (thing instanceof Color) {
         return 'color';
+    }
+    if (thing instanceof Process) {
+        return 'process';
     }
     if (thing instanceof Context) {
         if (thing.expression instanceof RingMorph) {
@@ -6165,6 +6346,30 @@ Process.prototype.toInputTextSyntax = function (list) {
 };
 
 // Process debugging
+
+Process.prototype.bubbleADT = function () {
+    // private / helper - display intermediate ADT results
+    // for visible steppingvinside a speech balloon
+    var anchor = this.context.inputs[0],
+        readout = this.context.inputs[1],
+        bubble;
+    if (readout instanceof Morph) {
+        bubble = new SpeechBubbleMorph(
+            readout,
+            null,
+            null,
+            0
+        );
+        bubble.popUp(
+            anchor.world(),
+            anchor.rightCenter(),
+            false // isClickable
+        );
+    } else {
+        anchor.showBubble(readout);
+    }
+    this.popContext();
+};
 
 Process.prototype.alert = function (data) {
     // debugging primitives only work in dev mode, otherwise they're nop
@@ -7464,6 +7669,10 @@ Process.prototype.reportGet = function (query) {
                     each => each.fullCopy().reify()
                 )
             );
+        case 'processes':
+            stage = thisObj.parentThatIsA(StageMorph);
+            stage.threads.removeTerminatedProcesses();
+            return new List(stage ? stage.threads.processes : []);
         case 'solutions':
             if (thisObj.solution) {
                 return new List(
@@ -7491,9 +7700,8 @@ Process.prototype.reportGet = function (query) {
                         (blocks, category) => blocks.concat(
                             thisObj.getPrimitiveTemplates(
                                 category
-                            ).filter(
-                                each => each instanceof BlockMorph &&
-                                    !(each instanceof HatBlockMorph)
+                            ).filter(each =>
+                                each instanceof BlockMorph
                             ).map(block => {
                                 let instance = block.fullCopy();
                                 instance.isTemplate = false;
@@ -7543,6 +7751,7 @@ Process.prototype.reportGet = function (query) {
             'other clones',
             'neighbors',
             'scripts',
+            'processes',
             'solutions',
             'blocks',
             'categories',
@@ -8260,6 +8469,12 @@ Process.prototype.costumeNamed = function (name) {
     if (name instanceof Costume) {
         return name;
     }
+    if (name instanceof Context) {
+        name = name.toBlock();
+    }
+    if (name instanceof BlockMorph) {
+        return new Costume(name.scriptPic(), localize('block'));
+    }
     if (typeof name === 'number') {
         return this.blockReceiver().costumes.at(name);
     }
@@ -8426,22 +8641,38 @@ Process.prototype.returnValueToParentContext = function (value) {
         ) {
             let anchor = this.context.expression;
             if (!anchor.world()) {
-                // find a place to display the result of custon reporters
-                anchor = this.topBlock;
+                // find a place to display the result of custom reporters
+                anchor = target.expression;
+                if (!anchor || !anchor.world || !anchor.world()) {
+                    return;
+                }
             }
             if (value instanceof List) {
-                anchor.showBubble(
-                    value.isTable() ?
-                        new TableFrameMorph(new TableMorph(value))
-                        : new ListWatcherMorph(value),
-                    this.exportResult,
-                    this.receiver
-                );
+                if (value.isADT()) {
+                    // compute the ADT's dynamic view
+                    this.popContext();
+                    this.pushContext('bubbleADT');
+                    this.context.addInput(anchor);
+                    this.pushContext();
+                    this.evaluate(
+                        this.reportListItem('_morph', value)
+                    );
+                } else {
+                    anchor.showBubble(
+                        value.isTable() ?
+                            new TableFrameMorph(new TableMorph(value))
+                            : new ListWatcherMorph(value),
+                        false, // export pic
+                        this.receiver,
+                        false // clickable
+                    );
+                }
             } else {
                 anchor.showBubble(
                     value,
-                    this.exportResult,
-                    this.receiver
+                    false, // export pic
+                    this.receiver,
+                    false // clickable
                 );
             }
         }
@@ -9107,8 +9338,29 @@ Process.prototype.slotType = function (spec) {
         'struct':       20,
 
         '21':           21,
-        'nue':          21 // spec
-        //mnemonics: none
+        'nue':          21, // spec
+
+        '22':           22,
+        'p':            22, // spec
+        // mnemonics:
+        'proc':         22,
+        'process':      22,
+
+        '23':           23,
+        'basic':        23, // spec
+
+        '24':           24,
+        'basic#':       24, // spec
+
+        '25':           25,
+        'basic$':       25, // spec
+
+        '26':           26,
+        'emoji':        26, // spec
+        // mnemonics:
+        ':)':           26,
+        ';)':           26,
+        ':D':           26
 
     }[key];
     if (num === undefined) {
@@ -9138,7 +9390,8 @@ Process.prototype.slotSpec = function (num) {
 
     spec = ['s', 'n', 'b', 'l', 'mlt', 'cs', 'cmdRing', 'repRing', 'predRing',
     'anyUE', 'boolUE', 'obj', 'upvar', 'clr', 'scriptVars', 'loop', 'receive',
-    'send', 'elseif', 'parameter', 'adt', 'nUE'][id];
+    'send', 'elseif', 'parameter', 'adt', 'nUE', 'p', 'basic', 'basic#',
+    'basic$', 'emoji'][id];
 
     if (spec === undefined) {
         return null;
@@ -10535,7 +10788,12 @@ VariableFrame.prototype.fork = function (names = []) {
     // answer a copy that only has entries for the given array of variable names
     // and only has values for primitive data.
     // used for including data dependencies in libraries.
-    var frame = new VariableFrame();
+    //
+    // Note: costumes and sounds can - currently - only be referenced directly
+    // by a dependent variable, not as part of a data structure (list) assigned
+    // to it, for reasons of data bloat in libraries.
+    var frame = new VariableFrame(),
+        types = ['text', 'number', 'Boolean', 'costume', 'sound'];
     this.names(true).forEach(vName => {
         var v, val, typ;
         if (names.includes(vName)) {
@@ -10544,7 +10802,7 @@ VariableFrame.prototype.fork = function (names = []) {
                 val = '';
             } else {
                 typ = Process.prototype.reportTypeOf(v.value);
-                if (['text', 'number', 'Boolean'].includes(typ) ||
+                if (types.includes(typ) ||
                     (v.value instanceof List &&
                         (v.value.canBeCSV() || v.value.canBeJSON()))
                 ) {
@@ -10694,7 +10952,7 @@ VariableFrame.prototype.getVar = function (name, proc) {
     }
     if (typeof name === 'number') {
         // empty input with a Binding-ID called without an argument
-        return '';
+        return Symbol.for('empty');
     }
     if (proc?.isSilentVar) {
         // don't throw an error inside a user-scripted dynamic dropdown etc.

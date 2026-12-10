@@ -50,7 +50,7 @@
 
 // Global stuff
 
-modules.locale = '2026-May-24';
+modules.locale = '2026-November-26';
 
 var Localizer;
 var SnapTranslator = new Localizer();
@@ -207,7 +207,7 @@ SnapTranslator.dict.de = {
     'translator_e-mail':
         'jens@moenig.org, jadga.huegle@sap.com',
     'last_changed':
-        '2026-05-11'
+        '2026-11-26'
 };
 
 SnapTranslator.dict.it = {
@@ -284,7 +284,7 @@ SnapTranslator.dict.zh_CN = {
     'translator_e-mail':
         'ubertao@qq.com/djh@rhjxx.cn/simon@snapontop.org',
     'last_changed':
-        '2026-05-24'
+        '2026-08-14'
 };
 
 SnapTranslator.dict.eo = {
@@ -339,7 +339,7 @@ SnapTranslator.dict.es = {
     'translator_e-mail':
         'victor.muratalla@yahoo.com / rizzi.cristian@gmail.com',
     'last_changed':
-        '2025-05-05'
+        '2026-10-10'
 };
 
 SnapTranslator.dict.nl = {
@@ -416,7 +416,7 @@ SnapTranslator.dict.ca = {
     'translator_e-mail':
         'jguille2@xtec.cat, bernat@snap4arduino.rocks',
     'last_changed':
-        '2026-04-28'
+        '2026-11-19'
 };
 
 SnapTranslator.dict.ca_VA = {
